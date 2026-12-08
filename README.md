@@ -207,6 +207,14 @@ make -j$(nproc)
 <details>
 <summary>Show the version history</summary>
 
+### 2.2.1 — 08/12/2026
+- **Vertical-Level (`Z`) Prioritization Across Spatial Node & Road Lookups:**
+  - Updated `Container::Connections::FindRoadCandidates` (`FindPathToPoint`), `Container::Connections::FindClosestRoadPoint` (`GetClosestPointOnRoad`, `GetRoadPositionInfo`, `IsPointAgainstTraffic`), `Container::Nodes::FindClosest` (`GetClosestMapNodeToPoint`, `FindNearestPointByRoad`), and `Container::Nodes::FindClosestWithAngle` (`GetClosestMapNodeToPointAngle`) to prioritize same-level candidates (`|dz| <= 4.5 m`, then `<= 15.0 m`, then fallback) and rank matches using Z-weighted distance (`dist2d_sq + dz * dz * 16.0`, where `1 m` vertical offset equals `4 m` horizontal).
+  - Prevents surface lookups near multilevel structures (e.g., underground garages, tunnels, or overhead viaducts) from snapping onto a different vertical layer while preserving full fallback when no same-level road exists nearby.
+- **Strict-Aliasing Fix & Zero-Warning Build Hardening:**
+  - Replaced `amx_ftoc` pointer-punned returns with `PawnUtils::FloatToCell` (`std::memcpy`) in `GetConnectionTrafficMultiplier`, `GetMapNodeDanger`, `GetConnectionSpeedLimit`, and `GetConnectionMaxHeight`, resolving GCC `-Wstrict-aliasing` warnings under `-O2`.
+  - Enabled `/W3` for MSVC targets with isolated `SYSTEM` / `/external:W0` third-party SDK includes and removed unused `CMAKE_BUILD_TYPE` from Windows CMake configure steps in `.github/workflows/build.yml` and `.github/workflows/release.yml`.
+
 ### 2.2.0 — 16/11/2026
 - Added `IsPointInValidRoad(Float:x, Float:y, Float:z, Float:radius = 0.0, PathType:type = PATH_TYPE_VEHICLE, Float:max_z_diff = 4.0)` and `IsPointInValidRoadEx(..., &Connection:connectionid = INVALID_CONNECTION_ID)`:
   - Checks whether a world coordinate lies inside any eligible road connection's capsule (`2D distance <= road_width * 0.5 + radius`, clamped `t` in `[0, 1]`) and within `max_z_diff` of the linearly interpolated roadbed elevation `qz`.

@@ -54,6 +54,26 @@ namespace Container
 		constexpr float GROUND_SEARCH_MIN_Z = 1.5f;
 		constexpr float WATER_SURFACE_MAX_Z = 1.0f;
 
+		// Vertical-level prioritization thresholds for spatial node/road selection.
+		// Prevents underground garages, tunnels, or overpasses ~8-10m away in Z from beating same-level surface roads.
+		constexpr float SAME_LEVEL_Z_THRESHOLD = 4.5f;
+		constexpr float NEAR_LEVEL_Z_THRESHOLD = 15.0f;
+		constexpr float SAME_LEVEL_PREFER_RADIUS = 100.0f;
+		constexpr float Z_PENALTY_WEIGHT_SQ = 16.0f; // 1m vertical offset ~= 4m horizontal
+
+		inline int GetVerticalTier(const float dz) noexcept
+		{
+			const float abs_dz = std::abs(dz);
+			if (abs_dz <= SAME_LEVEL_Z_THRESHOLD) return 0;
+			if (abs_dz <= NEAR_LEVEL_Z_THRESHOLD) return 1;
+			return 2;
+		}
+
+		inline float ComputeZWeightedDistSq(const float dist2d_sq, const float dz) noexcept
+		{
+			return dist2d_sq + (dz * dz * Z_PENALTY_WEIGHT_SQ);
+		}
+
 		inline bool IsNodeEligible(const Node* node, const float search_z, const PathType type)
 		{
 			const float nz = node->getZ();
@@ -198,16 +218,24 @@ namespace Container
 			const auto cx = static_cast<int>(std::floor(x / GRID_CELL_SIZE));
 			const auto cy = static_cast<int>(std::floor(y / GRID_CELL_SIZE));
 
-			Node* best_node = nullptr;
-			float best_dist_sq = std::numeric_limits<float>::infinity();
+			constexpr float prefer_r_sq = SAME_LEVEL_PREFER_RADIUS * SAME_LEVEL_PREFER_RADIUS;
+			Node* best_tier0 = nullptr;
+			float best_tier0_score = std::numeric_limits<float>::infinity();
+			Node* best_any = nullptr;
+			float best_any_score = std::numeric_limits<float>::infinity();
 
 			const int max_rings = 20;
 			for (int ring = 0; ring <= max_rings; ++ring)
 			{
-				if (ring > 0 && best_node != nullptr)
+				if (ring >= 2)
 				{
 					const float ring_min_dist = (ring - 1) * GRID_CELL_SIZE;
-					if (best_dist_sq <= ring_min_dist * ring_min_dist)
+					const float ring_min_sq = ring_min_dist * ring_min_dist;
+					if (best_tier0 != nullptr && best_tier0_score <= ring_min_sq)
+					{
+						break;
+					}
+					if (best_tier0 == nullptr && best_any != nullptr && best_any_score <= ring_min_sq)
 					{
 						break;
 					}
@@ -236,12 +264,18 @@ namespace Container
 								const float nx = node->getX() - x;
 								const float ny = node->getY() - y;
 								const float nz = node->getZ() - z;
-								const float d_sq = nx * nx + ny * ny + nz * nz;
+								const float d2d_sq = nx * nx + ny * ny;
+								const float score = ComputeZWeightedDistSq(d2d_sq, nz);
 
-								if (d_sq < best_dist_sq)
+								if (score < best_any_score)
 								{
-									best_dist_sq = d_sq;
-									best_node = node;
+									best_any_score = score;
+									best_any = node;
+								}
+								if (std::abs(nz) <= SAME_LEVEL_Z_THRESHOLD && d2d_sq <= prefer_r_sq && score < best_tier0_score)
+								{
+									best_tier0_score = score;
+									best_tier0 = node;
 								}
 							}
 						}
@@ -249,7 +283,12 @@ namespace Container
 				}
 			}
 
-			if (best_node == nullptr)
+			if (best_tier0 != nullptr)
+			{
+				return best_tier0;
+			}
+
+			if (best_any == nullptr)
 			{
 				for (const auto& pair : nodes)
 				{
@@ -262,17 +301,17 @@ namespace Container
 					const float nx = node->getX() - x;
 					const float ny = node->getY() - y;
 					const float nz = node->getZ() - z;
-					const float d_sq = nx * nx + ny * ny + nz * nz;
+					const float score = ComputeZWeightedDistSq(nx * nx + ny * ny, nz);
 
-					if (d_sq < best_dist_sq)
+					if (score < best_any_score)
 					{
-						best_dist_sq = d_sq;
-						best_node = node;
+						best_any_score = score;
+						best_any = node;
 					}
 				}
 			}
 
-			return best_node;
+			return best_any;
 		}
 
 		Node* FindClosestWithAngle(const float x, const float y, const float z, const float angle, const float max_dist, const PathType type)
@@ -293,7 +332,8 @@ namespace Container
 				};
 
 				Node* best_aligned = nullptr;
-				float best_dist_sq = std::numeric_limits<float>::infinity();
+				int best_tier = 3;
+				float best_score = std::numeric_limits<float>::infinity();
 
 				for (int dx = -cell_radius; dx <= cell_radius; ++dx)
 				{
@@ -313,8 +353,15 @@ namespace Container
 							const float nx = node->getX() - x;
 							const float ny = node->getY() - y;
 							const float nz = node->getZ() - z;
-							const float d_sq = nx * nx + ny * ny + nz * nz;
-							if (d_sq > max_dist_sq || d_sq >= best_dist_sq)
+							const float d2d_sq = nx * nx + ny * ny;
+							if (d2d_sq + nz * nz > max_dist_sq)
+							{
+								continue;
+							}
+
+							const int tier = GetVerticalTier(nz);
+							const float score = ComputeZWeightedDistSq(d2d_sq, nz);
+							if (tier > best_tier || (tier == best_tier && score >= best_score))
 							{
 								continue;
 							}
@@ -340,7 +387,8 @@ namespace Container
 
 							if (has_aligned_legal_out)
 							{
-								best_dist_sq = d_sq;
+								best_tier = tier;
+								best_score = score;
 								best_aligned = node;
 							}
 						}
@@ -910,7 +958,7 @@ namespace Container
 
 		bool FindClosestRoadPoint(const float x, const float y, const float z, float& out_x, float& out_y, float& out_z, float& out_angle, float& out_road_width, int& out_conn_id, const PathType type)
 		{
-			auto evaluate_candidates = [&](const std::vector<Connection*>& candidates, Connection*& best_conn, float& best_dist_sq, float& best_qx, float& best_qy, float& best_qz)
+			auto evaluate_candidates = [&](const std::vector<Connection*>& candidates, Connection*& best_conn, int& best_tier, float& best_score, float& best_dist2d_sq, float& best_qx, float& best_qy, float& best_qz)
 			{
 				for (auto conn : candidates)
 				{
@@ -939,11 +987,18 @@ namespace Container
 						continue;
 					}
 
-					const bool better = (dist_sq + 0.0001f < best_dist_sq) ||
-						(std::abs(dist_sq - best_dist_sq) <= 0.0001f && best_conn != nullptr && best_conn->isWrongWay() && !conn->isWrongWay());
+					const float dz = qz - z;
+					const int tier = GetVerticalTier(dz);
+					const float score = ComputeZWeightedDistSq(dist_sq, dz);
+
+					const bool better = (tier < best_tier) ||
+						(tier == best_tier && ((score + 0.0001f < best_score) ||
+						(std::abs(score - best_score) <= 0.0001f && best_conn != nullptr && best_conn->isWrongWay() && !conn->isWrongWay())));
 					if (better)
 					{
-						best_dist_sq = dist_sq;
+						best_tier = tier;
+						best_score = score;
+						best_dist2d_sq = dist_sq;
 						best_conn = conn;
 						best_qx = qx;
 						best_qy = qy;
@@ -953,7 +1008,9 @@ namespace Container
 			};
 
 			Connection* best_conn = nullptr;
-			float best_dist_sq = std::numeric_limits<float>::infinity();
+			int best_tier = 3;
+			float best_score = std::numeric_limits<float>::infinity();
+			float best_dist2d_sq = std::numeric_limits<float>::infinity();
 			float best_qx = 0.0f, best_qy = 0.0f, best_qz = 0.0f;
 
 			const float search_radii[] = { 30.0f, 80.0f };
@@ -961,8 +1018,8 @@ namespace Container
 			{
 				std::vector<Connection*> candidate_conns;
 				CollectConnectionsInRadius(x, y, z, radius, type, candidate_conns);
-				evaluate_candidates(candidate_conns, best_conn, best_dist_sq, best_qx, best_qy, best_qz);
-				if (best_conn != nullptr && best_dist_sq <= 10.0f * 10.0f)
+				evaluate_candidates(candidate_conns, best_conn, best_tier, best_score, best_dist2d_sq, best_qx, best_qy, best_qz);
+				if (best_conn != nullptr && best_tier == 0 && best_dist2d_sq <= 10.0f * 10.0f)
 				{
 					break;
 				}
@@ -985,7 +1042,7 @@ namespace Container
 							}
 						}
 					}
-					evaluate_candidates(fallback_conns, best_conn, best_dist_sq, best_qx, best_qy, best_qz);
+					evaluate_candidates(fallback_conns, best_conn, best_tier, best_score, best_dist2d_sq, best_qx, best_qy, best_qz);
 				}
 			}
 
@@ -1161,15 +1218,19 @@ namespace Container
 
 			std::sort(result.begin(), result.end(), [z](const RoadCandidate& lhs, const RoadCandidate& rhs)
 			{
-				const bool lhs_z_ok = std::abs(lhs.qz - z) <= 15.0f;
-				const bool rhs_z_ok = std::abs(rhs.qz - z) <= 15.0f;
-				if (lhs_z_ok != rhs_z_ok)
+				const float lhs_dz = lhs.qz - z;
+				const float rhs_dz = rhs.qz - z;
+				const int lhs_tier = GetVerticalTier(lhs_dz);
+				const int rhs_tier = GetVerticalTier(rhs_dz);
+				if (lhs_tier != rhs_tier)
 				{
-					return lhs_z_ok;
+					return lhs_tier < rhs_tier;
 				}
-				if (lhs.dist2d_sq != rhs.dist2d_sq)
+				const float lhs_score = ComputeZWeightedDistSq(lhs.dist2d_sq, lhs_dz);
+				const float rhs_score = ComputeZWeightedDistSq(rhs.dist2d_sq, rhs_dz);
+				if (lhs_score != rhs_score)
 				{
-					return lhs.dist2d_sq < rhs.dist2d_sq;
+					return lhs_score < rhs_score;
 				}
 				return !lhs.conn->isWrongWay() && rhs.conn->isWrongWay();
 			});

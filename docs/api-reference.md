@@ -273,8 +273,8 @@ native GetClosestMapNodeToPointAngle(
     PathType:type = PATH_TYPE_VEHICLE
 );
 ```
-* `GetClosestMapNodeToPoint`: searches the spatial index for the closest node to the specified coordinate.
-* `GetClosestMapNodeToPointAngle`: prefers nodes within `max_dist` that have at least one unblocked legal outgoing edge aligned within `90°` of `angle` (`GetVehicleZAngle` / `GetPlayerFacingAngle`), falling back to `GetClosestMapNodeToPoint` if none match.
+* `GetClosestMapNodeToPoint`: searches the spatial index for the closest node to the specified coordinate, prioritizing same-level nodes (`|dz| <= 4.5 m` within `100.0 m` 2D) and ranking by Z-weighted distance (`dx² + dy² + 16·dz²`).
+* `GetClosestMapNodeToPointAngle`: prefers nodes within `max_dist` that have at least one unblocked legal outgoing edge aligned within `90°` of `angle` (`GetVehicleZAngle` / `GetPlayerFacingAngle`), prioritized by vertical level tier (`<= 4.5 m`, `<= 15.0 m`) and Z-weighted distance, falling back to `GetClosestMapNodeToPoint` if none match.
 
 ---
 
@@ -288,7 +288,7 @@ native GetClosestPointOnRoad(
     PathType:type = PATH_TYPE_VEHICLE
 );
 ```
-Snaps an off-road point onto the nearest drivable road centerline segment.
+Snaps an off-road point onto the nearest drivable road centerline segment, prioritizing segments on the same vertical level (`|dz| <= 4.5 m`, then `<= 15.0 m`, ranked by Z-weighted distance) to avoid snapping onto overpasses or underground garages/tunnels.
 
 ---
 
@@ -381,7 +381,7 @@ native FindPathToPoint(
     RoutePreference:pref = ROUTE_PREF_SHORTEST
 );
 ```
-Projects `(x, y, z)` onto nearby active road edges belonging to the same connected component as `source` (within `max_road_dist`, preferring segments within `±15.0` m in `z`), prevents an immediate backtrack into the final segment, and returns the rightmost-lane stop point `(stop_x, stop_y, stop_z)` along with `dist_to_road`. The generated `Path` stores this stop metadata so `GetPathLaneTarget`, `GetPathSpeedAdvice`, and `IsPathStopReached` truncate cleanly at the stop point instead of overshooting to the far intersection node.
+Projects `(x, y, z)` onto nearby active road edges belonging to the same connected component as `source` (within `max_road_dist`, prioritizing same-level segments with `|qz - z| <= 4.5 m`, then `<= 15.0 m`, ranked by `dist2d² + 16·dz²`), prevents an immediate backtrack into the final segment, and returns the rightmost-lane stop point `(stop_x, stop_y, stop_z)` along with `dist_to_road`. The generated `Path` stores this stop metadata so `GetPathLaneTarget`, `GetPathSpeedAdvice`, and `IsPathStopReached` truncate cleanly at the stop point instead of overshooting to the far intersection node.
 
 > [!NOTE]
 > `FindPathToPoint` runs synchronously on the server main thread just like `FindPath`. Normally it costs the same as a single `FindPath`, though destinations requiring fallback candidates (such as dead-end streets) may evaluate multiple candidate routes. Avoid calling it in bulk for dozens of NPCs in the same tick.
